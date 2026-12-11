@@ -58,4 +58,20 @@ db.exec(`
 // Migrations
 try { db.exec('ALTER TABLE filaments ADD COLUMN patternImage TEXT'); } catch {}
 
+db.transaction(() => {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='filament_options'").get()) return;
+  db.exec(`
+    CREATE TABLE filament_options (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind      TEXT NOT NULL CHECK (kind IN ('type', 'variant')),
+      name      TEXT NOT NULL COLLATE NOCASE,
+      sortOrder INTEGER NOT NULL,
+      UNIQUE (kind, name)
+    );
+  `);
+  const insert = db.prepare('INSERT INTO filament_options (kind, name, sortOrder) VALUES (?, ?, ?)');
+  ['PLA', 'PETG', 'ABS', 'ASA', 'TPU'].forEach((name, index) => insert.run('type', name, index));
+  ['Basic', 'Mat', 'Metal', 'Glow', 'Marble'].forEach((name, index) => insert.run('variant', name, index));
+}).immediate();
+
 module.exports = db;

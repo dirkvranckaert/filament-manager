@@ -377,6 +377,12 @@
     .modal-header { padding-top: calc(12px + env(safe-area-inset-top)); }
   }
   .settings-panel.hidden { display:none; }
+  .option-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--border); }
+  .option-row span { flex:1 1 100px; overflow-wrap:anywhere; }
+  .option-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+  .option-error { color:var(--danger); }
+  #optionDialog { margin:auto; padding:0; border:0; border-radius:10px; color:var(--text); background:var(--surface); max-width:95vw; }
+  #optionDialog::backdrop { background:rgba(0,0,0,.4); }
   </style>
 </head>
 <body>
@@ -412,8 +418,6 @@
             <label for="typeFilter">Type</label>
             <select id="typeFilter">
               <option value="">Any</option>
-              <option>PLA</option><option>PETG</option><option>ABS</option>
-              <option>ASA</option><option>TPU</option>
             </select>
           </div>
           <div class="form-field">
@@ -426,7 +430,7 @@
           </div>
           <div class="form-field">
             <label for="variantFilter">Variant</label>
-            <select id="variantFilter"></select>
+            <select id="variantFilter"><option value="">Any</option></select>
           </div>
         </div>
       </div>
@@ -469,10 +473,7 @@
           </div>
           <div class="form-field col-2">
             <label for="type">Type</label>
-            <select id="type" required>
-              <option>PLA</option><option>PETG</option><option>ABS</option>
-              <option>ASA</option><option>TPU</option>
-            </select>
+            <select id="type" required></select>
           </div>
           <div class="form-field col-3">
             <label for="variant">Variant</label>
@@ -554,6 +555,7 @@
       <div class="modal-body">
         <div class="settings-tabs" id="fm-settings-tabs">
           <button class="tab active" data-stab="general">General</button>
+          <button class="tab" data-stab="filament-options">Types &amp; Variants</button>
           <button class="tab" data-stab="public">Public View</button>
           <button class="tab" data-stab="customers">Customer Pages</button>
           <button class="tab" data-stab="data">Data</button>
@@ -650,6 +652,21 @@
           </div>
         </div>
 
+        <div class="settings-panel hidden" data-panel="filament-options" id="optionPanel">
+          <p class="option-error" id="optionError" role="alert"></p>
+          <div class="option-heading">
+            <h3>Types</h3>
+            <button type="button" class="btn btn-secondary" data-list="types" data-action="add">Add type</button>
+          </div>
+          <div id="typesList"></div>
+          <hr class="divider">
+          <div class="option-heading">
+            <h3>Variants</h3>
+            <button type="button" class="btn btn-secondary" data-list="variants" data-action="add">Add variant</button>
+          </div>
+          <div id="variantsList"></div>
+        </div>
+
         <!-- Data -->
         <div class="settings-panel hidden" data-panel="data">
           <div class="form-group">
@@ -677,6 +694,24 @@
       </div>
     </div>
   </div>
+
+  <dialog id="optionDialog" aria-labelledby="optionTitle">
+    <form class="modal modal-sm" id="optionForm">
+      <div class="modal-header"><h2 id="optionTitle"></h2></div>
+      <div class="modal-body">
+        <div class="form-field" id="optionNameField">
+          <label for="optionName">Name</label>
+          <input id="optionName" type="text">
+        </div>
+        <p id="optionDeletePrompt"></p>
+        <p class="option-error" id="optionDialogError" role="alert"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="cancelOption">Cancel</button>
+        <button type="submit" class="btn" id="saveOption">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- ==================== Context Menu ==================== -->
   <div class="ctx-menu" id="swatchCtxMenu" style="display:none">
@@ -711,7 +746,10 @@
       }
       const res = await fetch(path, opts);
       if (res.status === 401) { location.href = '/login'; return; }
-      if (!res.ok) throw new Error(`${method} ${path} → ${res.status}`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.error || `${method} ${path} → ${res.status}`);
+      }
       if (res.status === 204) return null;
       return res.json();
     }
@@ -722,25 +760,24 @@
       refreshBrandDatalist();
     }
 
-    // ===== Variants =====
-    const VARIANTS = ["Basic", "Mat", "Metal", "Glow", "Marble"];
     const DEFAULT_COLOR = "#ffffff";
+    let filamentOptions = { types: [], variants: [] };
 
-    function populateVariantSelects(){
-      [$('#variant'), $('#variantFilter')].forEach(sel => {
-        if (!sel) return;
-        sel.innerHTML = '';
-        if (sel.id === 'variantFilter') {
-          const o = document.createElement('option'); o.value = ''; o.textContent = 'Any';
-          sel.appendChild(o);
-        }
-        VARIANTS.forEach(v => {
-          const o = document.createElement('option'); o.value = v; o.textContent = v;
-          sel.appendChild(o);
-        });
-      });
+    function populateOptionSelects() {
+      for (const [id, list] of [['typeFilter', 'types'], ['variantFilter', 'variants']]) {
+        const select = $('#' + id);
+        const selected = select.value;
+        select.replaceChildren(new Option('Any', ''), ...filamentOptions[list].map(row => new Option(row.name)));
+        select.value = filamentOptions[list].some(row => row.name === selected) ? selected : '';
+      }
     }
-    populateVariantSelects();
+
+    function fillFormSelect(select, list, selected) {
+      const options = filamentOptions[list].map(row => new Option(row.name));
+      if (selected && !options.some(option => option.value === selected)) options.push(new Option(selected));
+      select.replaceChildren(...options);
+      if (selected) select.value = selected;
+    }
 
     // ===== Utils =====
     const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
@@ -880,6 +917,10 @@
 
     // ===== Open / close form modal =====
     function openForm(editId=null){
+      const it = editId ? items.find(x => x.id === editId) : null;
+      if (editId && !it) return;
+      fillFormSelect(type, 'types', it?.type);
+      fillFormSelect(variant, 'variants', it?.variant);
       editingId = editId;
       pendingPatternFile = null;
       removePatternImage = false;
@@ -888,15 +929,13 @@
       formTitle.textContent = editId ? 'Edit Filament' : 'Add Filament';
       formPanel.style.display = 'flex';
       if (editId) {
-        const it = items.find(x=>x.id===editId); if(!it) return;
         fid.value=it.id; brand.value=it.brand; colorName.value=it.colorName;
-        type.value=it.type; variant.value=it.variant||'Basic';
         inStock.checked=!!it.inStock; inStockLbl.textContent=inStock.checked?'Yes':'No';
         const rgb=it.colorRGB; r.value=rgb.r; g.value=rgb.g; b.value=rgb.b;
         hex.value=it.colorHex; picker.value=it.colorHex; setPreview(rgb);
         updatePatternPreview(it.patternImage);
       } else {
-        fid.value=''; brand.value=''; colorName.value=''; type.value='PLA'; variant.value='Basic';
+        fid.value=''; brand.value=''; colorName.value='';
         inStock.checked=true; inStockLbl.textContent='Yes';
         hex.value=DEFAULT_COLOR; picker.value=DEFAULT_COLOR;
         const rgb=rgbFromHex(DEFAULT_COLOR); r.value=rgb.r; g.value=rgb.g; b.value=rgb.b; setPreview(rgb);
@@ -916,12 +955,12 @@
     function isDuplicateCandidate(candidate, excludeId){
       const bk=(candidate.brand||'').trim().toLowerCase();
       const tk=(candidate.type||'').trim().toUpperCase();
-      const vk=(candidate.variant||'Basic').trim().toLowerCase();
+      const vk=candidate.variant.trim().toLowerCase();
       return (items||[]).some(x=>{
         if(x.id===excludeId) return false;
         return (x.brand||'').trim().toLowerCase()===bk &&
                (x.type||'').trim().toUpperCase()===tk &&
-               (x.variant||'Basic').trim().toLowerCase()===vk &&
+               x.variant.trim().toLowerCase()===vk &&
                sameRGB(x.colorRGB,candidate.colorRGB);
       });
     }
@@ -937,7 +976,7 @@
         brand: normalizedBrand,
         colorName: colorName.value.trim(),
         type: type.value.trim().toUpperCase(),
-        variant: (variant.value||'Basic').trim(),
+        variant: variant.value,
         inStock: !!inStock.checked,
         colorR: rgb.r, colorG: rgb.g, colorB: rgb.b,
         colorHex: hexFromRgb(rgb),
@@ -1248,6 +1287,7 @@
         fd.append('backup', file);
         const res = await fetch('/api/import', { method: 'POST', body: fd });
         if (!res.ok) { const err = await res.json().catch(()=>({})); throw new Error(err.error||'Import failed'); }
+        await loadFilamentOptions();
         await loadAndRender();
       } catch(err){ alert('Import failed: '+err.message); }
       e.target.value = '';
@@ -1286,6 +1326,7 @@
       if (pvUrl) pvUrl.value = window.location.origin + '/swatches';
       settingsModal.style.display='flex';
       loadConnectedApps();
+      if (!$('#optionPanel').classList.contains('hidden')) refreshOptionPanel();
     }
     async function loadConnectedApps() {
       const el = $('#connected-apps-panel');
@@ -1332,6 +1373,116 @@
       document.querySelectorAll('.settings-panel').forEach(p => p.classList.toggle('hidden', p.dataset.panel !== panel));
       if (panel === 'apps') loadConnectedApps();
       if (panel === 'customers') loadCustomerPages();
+      if (panel === 'filament-options') refreshOptionPanel();
+    });
+
+    // ===== Filament types and variants =====
+    const optionPanel = $('#optionPanel');
+    const optionDialog = $('#optionDialog');
+    const optionNameInput = $('#optionName');
+    const saveOptionButton = $('#saveOption');
+    let optionEdit;
+
+    function showFilamentOptions(lists) {
+      filamentOptions = lists;
+      populateOptionSelects();
+      for (const [list, rows] of Object.entries(lists)) {
+        $('#' + list + 'List').innerHTML = rows.map((row, index) => {
+          const button = (action, label, disabled = false) =>
+            `<button type="button" class="btn btn-${action === 'delete' ? 'danger' : 'secondary'}"
+              data-action="${action}" data-list="${list}" data-id="${row.id}"
+              aria-label="${label} ${escHtml(row.name)}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+          return `<div class="option-row"><span>${escHtml(row.name)}</span>
+            ${button('up', 'Move up', index === 0)}
+            ${button('down', 'Move down', index === rows.length - 1)}
+            ${button('rename', 'Rename')}
+            ${button('delete', 'Delete')}</div>`;
+        }).join('') || '<p>No entries yet.</p>';
+      }
+    }
+
+    async function loadFilamentOptions() {
+      const lists = await api('GET', '/api/filament-options');
+      if (lists) showFilamentOptions(lists);
+    }
+
+    async function refreshOptionPanel() {
+      $('#optionError').textContent = '';
+      try {
+        await loadFilamentOptions();
+        await loadAndRender();
+      } catch (error) {
+        $('#optionError').textContent = error.message;
+      }
+    }
+
+    async function changeFilamentOption(method, list, id, body) {
+      const path = '/api/filament-options/' + list + (id ? '/' + id : '');
+      const lists = await api(method, path, body);
+      if (lists) showFilamentOptions(lists);
+      return lists;
+    }
+
+    optionPanel.addEventListener('click', async event => {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      const { action, list, id } = button.dataset;
+      $('#optionError').textContent = '';
+      if (action === 'up' || action === 'down') {
+        for (const control of $$('button[data-list="' + list + '"]')) control.disabled = true;
+        try {
+          await changeFilamentOption('PATCH', list, id, { direction: action });
+          render();
+        } catch (error) {
+          showFilamentOptions(filamentOptions);
+          $('#optionError').textContent = error.message;
+        } finally {
+          optionPanel.querySelector('button[data-list="' + list + '"][data-action="add"]').disabled = false;
+        }
+        return;
+      }
+
+      const row = filamentOptions[list].find(row => String(row.id) === id);
+      const deleting = action === 'delete';
+      const label = list === 'types' ? 'type' : 'variant';
+      optionEdit = { action, list, id };
+      $('#optionTitle').textContent = (deleting ? 'Delete ' : action === 'add' ? 'Add ' : 'Rename ') + label;
+      $('#optionNameField').classList.toggle('hidden', deleting);
+      optionNameInput.required = !deleting;
+      optionNameInput.value = row?.name ?? '';
+      $('#optionDeletePrompt').textContent = deleting ? `Delete "${row.name}"?` : '';
+      $('#optionDialogError').textContent = '';
+      saveOptionButton.textContent = deleting ? 'Delete' : 'Save';
+      saveOptionButton.className = 'btn ' + (deleting ? 'btn-danger' : 'btn-primary');
+      optionDialog.showModal();
+      (deleting ? $('#cancelOption') : optionNameInput).focus();
+    });
+
+    $('#cancelOption').addEventListener('click', () => optionDialog.close());
+    optionDialog.addEventListener('cancel', event => {
+      if (saveOptionButton.disabled) event.preventDefault();
+    });
+    $('#optionForm').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (saveOptionButton.disabled) return;
+      const { action, list, id } = optionEdit;
+      const method = { add: 'POST', rename: 'PATCH', delete: 'DELETE' }[action];
+      saveOptionButton.disabled = $('#cancelOption').disabled = true;
+      $('#optionDialogError').textContent = '';
+      try {
+        const body = action === 'delete' ? undefined : { name: optionNameInput.value };
+        await changeFilamentOption(method, list, id, body);
+        optionDialog.close();
+        if (action === 'rename') {
+          await loadAndRender().catch(error => { $('#optionError').textContent = error.message; });
+        } else {
+          render();
+        }
+      } catch (error) {
+        $('#optionDialogError').textContent = error.message;
+      } finally {
+        saveOptionButton.disabled = $('#cancelOption').disabled = false;
+      }
     });
 
     // ===== Customer pages admin =====
@@ -1503,6 +1654,7 @@
       ]);
       applyTheme(themeSetting?.value ?? 'system');
       document.documentElement.style.setProperty('--rows', rowSetting?.value??2);
+      await loadFilamentOptions();
       await loadAndRender();
       try {
         const config = await api('GET','/api/config');

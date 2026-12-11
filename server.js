@@ -115,7 +115,7 @@ app.get('/api/whoami', (req, res) => {
 
 // --- Public routes (no auth required) ---
 app.get('/swatches', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'swatches.html'));
+  res.sendFile('swatches.html', { root: path.join(__dirname, 'public') });
 });
 
 // Filament detail page — same shell for both private (auth via cookie) and
@@ -134,7 +134,7 @@ app.get('/api/public/settings', (req, res) => {
   const rowsRow = db.prepare('SELECT value FROM settings WHERE key=?').get('rows');
   let rows = 3; // default
   try { const v = JSON.parse(rowsRow?.value); if (Number.isInteger(v) && v >= 1) rows = v; } catch {}
-  res.json({ rows });
+  res.json({ rows, ...optionNames() });
 });
 
 app.get('/api/public/filaments', (req, res) => {
@@ -422,6 +422,81 @@ app.delete('/api/customer-pages/:id', (req, res) => {
 });
 
 
+// --- Filament types and variants ---
+const optionKinds = { types: 'type', variants: 'variant' };
+const selectOptions = db.prepare('SELECT id, name, sortOrder FROM filament_options WHERE kind=? ORDER BY sortOrder');
+const selectOption = db.prepare('SELECT id, name, sortOrder FROM filament_options WHERE kind=? AND id=?');
+const insertOption = db.prepare('INSERT INTO filament_options (kind, name, sortOrder) VALUES (?, ?, ?)');
+
+function optionLists() {
+  return { types: selectOptions.all('type'), variants: selectOptions.all('variant') };
+}
+
+function optionNames() {
+  const { types, variants } = optionLists();
+  return { types: types.map(row => row.name), variants: variants.map(row => row.name) };
+}
+
+function optionName(kind, value) {
+  if (typeof value !== 'string' || value.includes('\0')) return '';
+  return kind === 'type' ? value.trim().toUpperCase() : value.trim();
+}
+
+function mutateOptions(operation) {
+  const mutate = db.transaction(req => {
+    const { list, id } = req.params;
+    if (!Object.hasOwn(optionKinds, list)) return { status: 404, message: 'List not found.' };
+    const kind = optionKinds[list];
+    const option = id === undefined ? null : selectOption.get(kind, id);
+    if (id !== undefined && !option) return { status: 404, message: 'Option not found.' };
+    return operation(kind, req.body, option);
+  });
+  return (req, res) => {
+    try {
+      const error = mutate.immediate(req);
+      if (error) return res.status(error.status).json({ error: error.message });
+      res.status(req.method === 'POST' ? 201 : 200).json(optionLists());
+    } catch (error) {
+      if (error.code !== 'SQLITE_CONSTRAINT_UNIQUE') throw error;
+      res.status(409).json({ error: 'That name already exists.' });
+    }
+  };
+}
+
+app.get('/api/filament-options', (_req, res) => res.json(optionLists()));
+
+app.post('/api/filament-options/:list', mutateOptions((kind, body) => {
+  const name = optionName(kind, body?.name);
+  if (!name) return { status: 400, message: 'Enter a name.' };
+  const last = selectOptions.all(kind).at(-1);
+  insertOption.run(kind, name, last ? last.sortOrder + 1 : 0);
+}));
+
+app.patch('/api/filament-options/:list/:id', mutateOptions((kind, body, option) => {
+  const { name: value, direction } = body || {};
+  if (direction === 'up' || direction === 'down') {
+    const list = selectOptions.all(kind);
+    const index = list.findIndex(row => row.id === option.id);
+    const neighbor = list[index + (direction === 'up' ? -1 : 1)];
+    if (neighbor) {
+      const setOrder = db.prepare('UPDATE filament_options SET sortOrder=? WHERE id=?');
+      setOrder.run(neighbor.sortOrder, option.id);
+      setOrder.run(option.sortOrder, neighbor.id);
+    }
+    return;
+  }
+  const name = optionName(kind, value);
+  if (!name) return { status: 400, message: 'Enter a name.' };
+  db.prepare('UPDATE filament_options SET name=? WHERE id=?').run(name, option.id);
+  db.prepare(`UPDATE filaments SET ${kind}=? WHERE ${kind}=? COLLATE NOCASE`).run(name, option.name);
+}));
+
+app.delete('/api/filament-options/:list/:id', mutateOptions((kind, _body, option) => {
+  const { count } = db.prepare(`SELECT COUNT(*) AS count FROM filaments WHERE ${kind}=? COLLATE NOCASE`).get(option.name);
+  if (count) return { status: 409, message: `"${option.name}" is used by ${count} filament${count === 1 ? '' : 's'}.` };
+  db.prepare('DELETE FROM filament_options WHERE id=?').run(option.id);
+}));
+
 // --- Settings ---
 app.get('/api/settings/:key', (req, res) => {
   const row = db.prepare('SELECT value FROM settings WHERE key=?').get(req.params.key);
@@ -444,6 +519,7 @@ app.get('/api/export', (req, res) => {
   const rows = db.prepare('SELECT * FROM filaments').all();
   const zip = new AdmZip();
   zip.addFile('filaments.json', Buffer.from(JSON.stringify(rows.map(toClient), null, 2)));
+  zip.addFile('filament-options.json', Buffer.from(JSON.stringify(optionNames(), null, 2)));
   for (const row of rows) {
     if (row.patternImage) {
       const filePath = path.join(uploadsDir, row.patternImage);
@@ -459,6 +535,7 @@ app.get('/api/export', (req, res) => {
 // --- Import (ZIP with images, or legacy JSON body) ---
 app.post('/api/import', uploadZip.single('backup'), (req, res) => {
   let data;
+  let options;
   if (req.file) {
     // ZIP import
     let zip;
@@ -467,6 +544,21 @@ app.post('/api/import', uploadZip.single('backup'), (req, res) => {
     if (!jsonEntry) return res.status(400).json({ error: 'Missing filaments.json in ZIP' });
     try { data = JSON.parse(jsonEntry.getData().toString('utf8')); } catch { return res.status(400).json({ error: 'Invalid filaments.json' }); }
     if (!Array.isArray(data)) return res.status(400).json({ error: 'Invalid filaments.json' });
+    const optionsEntry = zip.getEntry('filament-options.json');
+    if (optionsEntry) {
+      try {
+        const lists = JSON.parse(optionsEntry.getData().toString('utf8'));
+        options = Object.entries(optionKinds).map(([key, kind]) => {
+          const names = lists[key].map(value => optionName(kind, value));
+          // SQLite NOCASE folds ASCII letters.
+          const unique = new Set(names.map(name => name.replace(/[A-Z]/g, c => c.toLowerCase())));
+          if (names.includes('') || unique.size !== names.length) throw new Error('Invalid list');
+          return [kind, names];
+        });
+      } catch {
+        return res.status(400).json({ error: 'Invalid filament-options.json' });
+      }
+    }
     // Extract images
     for (const entry of zip.getEntries()) {
       if (entry.entryName.startsWith('uploads/') && !entry.isDirectory) {
@@ -486,6 +578,12 @@ app.post('/api/import', uploadZip.single('backup'), (req, res) => {
       if (row.patternImage) try { fs.unlinkSync(path.join(uploadsDir, row.patternImage)); } catch {}
     }
     db.prepare('DELETE FROM filaments').run();
+    if (options) {
+      db.prepare('DELETE FROM filament_options').run();
+      for (const [kind, names] of options) {
+        names.forEach((name, index) => insertOption.run(kind, name, index));
+      }
+    }
     for (const item of data) {
       const f = fromBody(item);
       const patternImage = item.patternImage || null;

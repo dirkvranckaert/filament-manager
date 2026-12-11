@@ -244,8 +244,6 @@
             <label for="typeFilter">Type</label>
             <select id="typeFilter">
               <option value="">Any</option>
-              <option>PLA</option><option>PETG</option><option>ABS</option>
-              <option>ASA</option><option>TPU</option>
             </select>
           </div>
           <div class="form-field">
@@ -260,8 +258,6 @@
             <label for="variantFilter">Variant</label>
             <select id="variantFilter">
               <option value="">Any</option>
-              <option>Basic</option><option>Mat</option><option>Metal</option>
-              <option>Glow</option><option>Marble</option>
             </select>
           </div>
         </div>
@@ -462,8 +458,10 @@
         try {
           const s = await fetch('/api/public/settings');
           if (s.ok) {
-            const { rows } = await s.json();
+            const { rows, types, variants } = await s.json();
             document.documentElement.style.setProperty('--rows', rows);
+            $('#typeFilter').append(...types.map(name => new Option(name)));
+            $('#variantFilter').append(...variants.map(name => new Option(name)));
           }
         } catch {}
         render();
