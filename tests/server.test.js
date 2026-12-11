@@ -121,12 +121,12 @@ describe('Filaments API', () => {
   test('PUT /api/filaments/:id updates filament', async () => {
     const res = await request(app).put(`/api/filaments/${filamentId}`).set('Cookie', cookie)
       .send({
-        brand: 'Bambu', colorName: 'Galaxy Black', type: 'PETG', variant: 'HF',
+        brand: 'Bambu', colorName: 'Galaxy Black', type: 'PETG', variant: 'Mat',
         inStock: false, colorR: 20, colorG: 20, colorB: 20,
       });
     expect(res.status).toBe(200);
     expect(res.body.type).toBe('PETG');
-    expect(res.body.variant).toBe('HF');
+    expect(res.body.variant).toBe('Mat');
     expect(res.body.inStock).toBe(false);
   });
 
