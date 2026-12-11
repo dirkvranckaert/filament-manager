@@ -41,6 +41,7 @@ filament-manager/
 │       └── filaments/<id>/   # Per-filament gallery subdirs
 └── tests/
     ├── server.test.js
+    ├── filament-options.test.js
     └── release-info.test.js
 ```
 
@@ -50,6 +51,8 @@ filament-manager/
 - **Multer memory storage** — intentional choice over disk storage. In Express 5, `req.params` may not be resolved when multer's disk storage writes the file. Memory storage lets us control the write path using `req.params.id`.
 - **Public swatch view** — `/swatches` is opt-in, disabled by default. When enabled, it serves a read-only page with no login required. Pattern images and gallery images are also public so the swatch page can render them.
 - **ZIP backup format** — `GET /api/export` produces a self-contained ZIP with `filaments.json` + all pattern/gallery images. Import accepts both ZIP (new) and raw JSON (legacy backward-compatible).
+- **Managed types/variants** — lists live in SQLite table `filament_options` (`kind` type|variant, `name`, `sortOrder`), seeded idempotently with old hard-coded PLA/PETG/ABS/ASA/TPU + Basic/Mat/Metal/Glow/Marble. Edited in Settings → Types & Variants. Filaments store names, not ids. Rename propagates to filaments in one transaction. Delete of in-use value refused with usage count. Create/update reject unknown values; legacy values on untouched rows stay valid. Empty/missing type/variant on import default to PLA/Basic. ZIP export/import carries the lists; legacy backups keep destination lists.
+- **Public View gate** — `/api/public/settings` and public filament list/detail/customer-page APIs return 403 when Public View is off (`requirePublicView`).
 
 ## Coding conventions
 
@@ -82,6 +85,7 @@ Deployed via the shared infrastructure repo: `../infrastructure/apps/filament-ma
 - **PM2 name:** `filament-manager`
 - **Domain:** `filaments.app3.be`
 - **Server:** `app3-node-01` (142.93.105.91)
+- **Gotcha:** `deploy.sh` rsyncs the `SOURCE_CHECKOUT` working tree (default: this checkout), not origin/main. Ensure local main == origin/main and clean, or run `SOURCE_CHECKOUT=<clean worktree at origin/main> deploy.sh`.
 
 ## Gotchas
 
