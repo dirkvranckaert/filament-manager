@@ -333,15 +333,17 @@
     }
 
     // ===== Filters =====
+    // Match SQLite NOCASE while preserving whitespace.
+    function optionKey(name){ return name.replace(/[A-Z]/g, c => c.toLowerCase()); }
     function applyFilters(list){
       const query=($('#q')?.value||'').trim().toLowerCase();
-      const t=($('#typeFilter')?.value||'').trim().toLowerCase();
+      const t=optionKey($('#typeFilter')?.value||'');
       const s=$('#stockFilter')?.value??'';
-      const v=($('#variantFilter')?.value||'').trim().toLowerCase();
+      const v=optionKey($('#variantFilter')?.value||'');
       return list.filter(it=>{
         if(query){const hay=`${it.brand} ${it.type} ${it.colorName} ${it.variant||''}`.toLowerCase();if(!hay.includes(query))return false;}
-        if(t&&it.type.toLowerCase()!==t)return false;
-        if(v&&(it.variant||'').toLowerCase()!==v)return false;
+        if(t&&optionKey(it.type)!==t)return false;
+        if(v&&optionKey(it.variant)!==v)return false;
         if(s!==''&&String(!!it.inStock)!==s)return false;
         return true;
       });
@@ -460,8 +462,8 @@
           if (s.ok) {
             const { rows, types, variants } = await s.json();
             document.documentElement.style.setProperty('--rows', rows);
-            $('#typeFilter').append(...types.map(name => new Option(name)));
-            $('#variantFilter').append(...variants.map(name => new Option(name)));
+            $('#typeFilter').append(...types.map(name => new Option(name, name)));
+            $('#variantFilter').append(...variants.map(name => new Option(name, name)));
           }
         } catch {}
         render();

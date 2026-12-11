@@ -130,19 +130,22 @@ app.get(/^\/c\/([a-z0-9-]+)$/, (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'customer-page.html'));
 });
 
-app.get('/api/public/settings', (req, res) => {
+function requirePublicView(_req, res, next) {
+  const enabledRow = db.prepare('SELECT value FROM settings WHERE key=?').get('publicViewEnabled');
+  let enabled = false;
+  try { enabled = JSON.parse(enabledRow?.value); } catch {}
+  if (!enabled) return res.status(403).json({ error: 'Public view disabled' });
+  next();
+}
+
+app.get('/api/public/settings', requirePublicView, (req, res) => {
   const rowsRow = db.prepare('SELECT value FROM settings WHERE key=?').get('rows');
   let rows = 3; // default
   try { const v = JSON.parse(rowsRow?.value); if (Number.isInteger(v) && v >= 1) rows = v; } catch {}
   res.json({ rows, ...optionNames() });
 });
 
-app.get('/api/public/filaments', (req, res) => {
-  const enabledRow = db.prepare('SELECT value FROM settings WHERE key=?').get('publicViewEnabled');
-  let enabled = false;
-  try { enabled = JSON.parse(enabledRow?.value); } catch {}
-  if (!enabled) return res.status(403).json({ error: 'Public view disabled' });
-
+app.get('/api/public/filaments', requirePublicView, (req, res) => {
   const stockRow = db.prepare('SELECT value FROM settings WHERE key=?').get('publicViewInStockOnly');
   let inStockOnly = false;
   try { inStockOnly = JSON.parse(stockRow?.value); } catch {}
@@ -154,12 +157,7 @@ app.get('/api/public/filaments', (req, res) => {
 });
 
 // Public detail (anonymous read of one filament + its gallery)
-app.get('/api/public/filament/:id', (req, res) => {
-  const enabledRow = db.prepare('SELECT value FROM settings WHERE key=?').get('publicViewEnabled');
-  let enabled = false;
-  try { enabled = JSON.parse(enabledRow?.value); } catch {}
-  if (!enabled) return res.status(403).json({ error: 'Public view disabled' });
-
+app.get('/api/public/filament/:id', requirePublicView, (req, res) => {
   const row = db.prepare('SELECT * FROM filaments WHERE id=?').get(req.params.id);
   if (!row) return res.status(404).json(null);
   const imgs = db.prepare(
@@ -169,12 +167,7 @@ app.get('/api/public/filament/:id', (req, res) => {
 });
 
 // Public read of a single customer page by slug (anonymous).
-app.get('/api/public/customer-pages/:slug', (req, res) => {
-  const enabledRow = db.prepare('SELECT value FROM settings WHERE key=?').get('publicViewEnabled');
-  let enabled = false;
-  try { enabled = JSON.parse(enabledRow?.value); } catch {}
-  if (!enabled) return res.status(403).json({ error: 'Public view disabled' });
-
+app.get('/api/public/customer-pages/:slug', requirePublicView, (req, res) => {
   const row = db.prepare('SELECT * FROM customer_pages WHERE slug=?').get(req.params.slug);
   if (!row) return res.status(404).json(null);
   let ids = []; try { ids = JSON.parse(row.filamentIds); } catch {}
@@ -213,20 +206,50 @@ app.get('/api/filaments', (req, res) => {
   res.json(rows.map(toClient));
 });
 
-app.post('/api/filaments', (req, res) => {
-  const f = fromBody(req.body);
+const findFilamentOption = db.prepare('SELECT name FROM filament_options WHERE kind=? AND name=?');
+const getFilament = db.prepare('SELECT * FROM filaments WHERE id=?');
+
+function resolveFilamentOptions(filament, existing) {
+  for (const kind of ['type', 'variant']) {
+    if (filament[kind] === existing?.[kind]) continue;
+    const option = findFilamentOption.get(kind, filament[kind]);
+    if (!option) return { error: `Unknown filament ${kind}. Select a current ${kind} and try again.` };
+    filament[kind] = option.name;
+  }
+}
+
+const createFilament = db.transaction(body => {
+  const f = fromBody(body);
+  const error = resolveFilamentOptions(f);
+  if (error) return error;
   const result = db.prepare(
     'INSERT INTO filaments (brand, colorName, type, variant, inStock, colorR, colorG, colorB, colorHex) VALUES (?,?,?,?,?,?,?,?,?)'
   ).run(f.brand, f.colorName, f.type, f.variant, f.inStock, f.colorR, f.colorG, f.colorB, f.colorHex);
-  res.status(201).json(toClient({ id: result.lastInsertRowid, ...f, patternImage: null }));
+  return { row: { id: result.lastInsertRowid, ...f, patternImage: null } };
+});
+
+const updateFilament = db.transaction((id, body) => {
+  const existing = getFilament.get(id);
+  if (!existing) return {};
+  const f = fromBody(body);
+  const error = resolveFilamentOptions(f, existing);
+  if (error) return error;
+  db.prepare(
+    'UPDATE filaments SET brand=?, colorName=?, type=?, variant=?, inStock=?, colorR=?, colorG=?, colorB=?, colorHex=? WHERE id=?'
+  ).run(f.brand, f.colorName, f.type, f.variant, f.inStock, f.colorR, f.colorG, f.colorB, f.colorHex, id);
+  return { row: getFilament.get(id) };
+});
+
+app.post('/api/filaments', (req, res) => {
+  const { row, error } = createFilament.immediate(req.body);
+  if (error) return res.status(400).json({ error });
+  res.status(201).json(toClient(row));
 });
 
 app.put('/api/filaments/:id', (req, res) => {
-  const f = fromBody(req.body);
-  db.prepare(
-    'UPDATE filaments SET brand=?, colorName=?, type=?, variant=?, inStock=?, colorR=?, colorG=?, colorB=?, colorHex=? WHERE id=?'
-  ).run(f.brand, f.colorName, f.type, f.variant, f.inStock, f.colorR, f.colorG, f.colorB, f.colorHex, req.params.id);
-  const row = db.prepare('SELECT * FROM filaments WHERE id=?').get(req.params.id);
+  const { row, error } = updateFilament.immediate(req.params.id, req.body);
+  if (error) return res.status(400).json({ error });
+  if (!row) return res.status(404).json({ error: 'Not found' });
   res.json(toClient(row));
 });
 
@@ -589,7 +612,7 @@ app.post('/api/import', uploadZip.single('backup'), (req, res) => {
       const patternImage = item.patternImage || null;
       db.prepare(
         'INSERT INTO filaments (brand, colorName, type, variant, inStock, colorR, colorG, colorB, colorHex, patternImage) VALUES (?,?,?,?,?,?,?,?,?,?)'
-      ).run(f.brand, f.colorName, f.type, f.variant, f.inStock, f.colorR, f.colorG, f.colorB, f.colorHex, patternImage);
+      ).run(f.brand, f.colorName, f.type.toUpperCase(), f.variant, f.inStock, f.colorR, f.colorG, f.colorB, f.colorHex, patternImage);
     }
   })();
   res.json({ ok: true });
@@ -604,8 +627,8 @@ function fromBody(body) {
   return {
     brand:     (body.brand     || '').toString(),
     colorName: (body.colorName || '').toString(),
-    type:      (body.type      || 'PLA').toString().toUpperCase(),
-    variant:   (body.variant   || 'Basic').toString(),
+    type:      (body.type      ?? 'PLA').toString(),
+    variant:   (body.variant   ?? 'Basic').toString(),
     inStock:   body.inStock ? 1 : 0,
     colorR:    Number(colorR),
     colorG:    Number(colorG),

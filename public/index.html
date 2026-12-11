@@ -767,14 +767,14 @@
       for (const [id, list] of [['typeFilter', 'types'], ['variantFilter', 'variants']]) {
         const select = $('#' + id);
         const selected = select.value;
-        select.replaceChildren(new Option('Any', ''), ...filamentOptions[list].map(row => new Option(row.name)));
+        select.replaceChildren(new Option('Any', ''), ...filamentOptions[list].map(row => new Option(row.name, row.name)));
         select.value = filamentOptions[list].some(row => row.name === selected) ? selected : '';
       }
     }
 
     function fillFormSelect(select, list, selected) {
-      const options = filamentOptions[list].map(row => new Option(row.name));
-      if (selected && !options.some(option => option.value === selected)) options.push(new Option(selected));
+      const options = filamentOptions[list].map(row => new Option(row.name, row.name));
+      if (selected && !options.some(option => option.value === selected)) options.push(new Option(selected, selected));
       select.replaceChildren(...options);
       if (selected) select.value = selected;
     }
@@ -952,15 +952,17 @@
 
     // ===== Duplicate check =====
     function sameRGB(a,b){ return a&&b&&a.r===b.r&&a.g===b.g&&a.b===b.b; }
+    // Match SQLite NOCASE while preserving whitespace.
+    function optionKey(name){ return name.replace(/[A-Z]/g, c => c.toLowerCase()); }
     function isDuplicateCandidate(candidate, excludeId){
       const bk=(candidate.brand||'').trim().toLowerCase();
-      const tk=(candidate.type||'').trim().toUpperCase();
-      const vk=candidate.variant.trim().toLowerCase();
+      const tk=optionKey(candidate.type);
+      const vk=optionKey(candidate.variant);
       return (items||[]).some(x=>{
         if(x.id===excludeId) return false;
         return (x.brand||'').trim().toLowerCase()===bk &&
-               (x.type||'').trim().toUpperCase()===tk &&
-               x.variant.trim().toLowerCase()===vk &&
+               optionKey(x.type)===tk &&
+               optionKey(x.variant)===vk &&
                sameRGB(x.colorRGB,candidate.colorRGB);
       });
     }
@@ -975,7 +977,7 @@
       const candidate = {
         brand: normalizedBrand,
         colorName: colorName.value.trim(),
-        type: type.value.trim().toUpperCase(),
+        type: type.value,
         variant: variant.value,
         inStock: !!inStock.checked,
         colorR: rgb.r, colorG: rgb.g, colorB: rgb.b,
@@ -1043,13 +1045,13 @@
 
     function applyFilters(list){
       const query=(q?.value||'').trim().toLowerCase();
-      const t=(typeFilter?.value||'').trim().toLowerCase();
+      const t=optionKey(typeFilter?.value||'');
       const s=stockFilter?.value??'';
-      const v=(variantFilter?.value||'').trim().toLowerCase();
+      const v=optionKey(variantFilter?.value||'');
       return list.filter(it=>{
         if(query){ const hay=`${it.brand} ${it.type} ${it.colorName} ${it.variant||''}`.toLowerCase(); if(!hay.includes(query)) return false; }
-        if(t && it.type.toLowerCase()!==t) return false;
-        if(v && (it.variant||'').toLowerCase()!==v) return false;
+        if(t && optionKey(it.type)!==t) return false;
+        if(v && optionKey(it.variant)!==v) return false;
         if(s!=='' && String(!!it.inStock)!==s) return false;
         return true;
       });

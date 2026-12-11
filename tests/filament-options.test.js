@@ -37,6 +37,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  db.prepare("DELETE FROM settings WHERE key='publicViewEnabled'").run();
   db.prepare('DELETE FROM filaments').run();
   db.prepare('DELETE FROM filament_options').run();
   const insert = db.prepare('INSERT INTO filament_options (id, kind, name, sortOrder) VALUES (@id, @kind, @name, @sortOrder)');
@@ -49,11 +50,24 @@ afterAll(async () => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-test('seeds the old options in order and exposes their names publicly', async () => {
+test('seeds the old options in order', async () => {
   const { body } = await admin.get(endpoint).expect(200);
   expect(names(body)).toEqual(defaults);
-  await request(server).get('/swatches').expect('Content-Type', /html/).expect(200);
-  await request(server).get('/api/public/settings').expect(200, { rows: 3, ...defaults });
+});
+
+test('exposes managed option names only while Public View is enabled', async () => {
+  const guest = request(server);
+  await admin.post(endpoint + '/types').send({ name: 'PC' }).expect(201);
+  await admin.post(endpoint + '/variants').send({ name: 'Silk+' }).expect(201);
+  await guest.get('/swatches').expect('Content-Type', /html/).expect(200);
+  const disabled = { error: 'Public view disabled' };
+  await guest.get('/api/public/settings').expect(403, disabled);
+  await admin.put('/api/settings/publicViewEnabled').send({ value: true }).expect(200);
+  await guest.get('/api/public/settings').expect(200, {
+    rows: 3, types: [...defaults.types, 'PC'], variants: [...defaults.variants, 'Silk+'],
+  });
+  await admin.put('/api/settings/publicViewEnabled').send({ value: false }).expect(200);
+  await guest.get('/api/public/settings').expect(403, disabled);
 });
 
 test('migrates an existing DB once, preserving filaments and saved options', () => {
@@ -133,16 +147,68 @@ test('propagates both renames and refuses deletion with the filament count', asy
     .toEqual(Array(2).fill({ type: 'PLA+', variant: 'Silk+' }));
 });
 
+test.each([
+  ['type', 'types', 'PC', 'PC Plus'],
+  ['variant', 'variants', 'Silk+', 'Silk Plus'],
+])('rejects stale %s on edit after rename and on add after deletion', async (kind, list, original, renamed) => {
+  const { body: options } = await admin.post(`${endpoint}/${list}`).send({ name: original }).expect(201);
+  const { id, name } = options[list].at(-1);
+  const optionUrl = `${endpoint}/${list}/${id}`;
+  const stale = { brand: 'Bambu Lab', [kind]: name };
+  const { body: filament } = await admin.post('/api/filaments').send(stale).expect(201);
+  const filamentUrl = `/api/filaments/${filament.id}`;
+  const { body: renamedOptions } = await admin.patch(optionUrl).send({ name: renamed }).expect(200);
+  const currentName = renamedOptions[list].at(-1).name;
+  await admin.put(filamentUrl).send({ ...stale, colorName: 'Black' }).expect(400);
+  const { body: rows } = await admin.get('/api/filaments').expect(200);
+  expect(rows).toEqual([expect.objectContaining({ [kind]: currentName, colorName: '' })]);
+
+  await admin.delete(filamentUrl).expect(204);
+  await admin.delete(optionUrl).expect(200);
+  await admin.post('/api/filaments').send({ ...stale, [kind]: currentName }).expect(400);
+  await admin.get('/api/filaments').expect(200, []);
+});
+
+test('preserves unchanged legacy options and validates changed options independently', async () => {
+  const legacy = { brand: 'Bambu Lab', type: ' old  type ', variant: 'HF  Matte' };
+  const { lastInsertRowid: id } = db.prepare(`
+    INSERT INTO filaments (brand, colorName, type, variant, inStock, colorR, colorG, colorB, colorHex)
+    VALUES (@brand, '', @type, @variant, 1, 255, 255, 255, '#ffffff')
+  `).run(legacy);
+  const url = `/api/filaments/${id}`;
+  const { body: unchanged } = await admin.put(url).send({ ...legacy, colorName: 'Black' }).expect(200);
+  expect(unchanged).toEqual(expect.objectContaining({ ...legacy, colorName: 'Black' }));
+  await admin.put(url).send({ ...legacy, type: ' old type ' }).expect(400);
+  await admin.put(url).send({ ...legacy, variant: 'HF Matte' }).expect(400);
+  const { body: updated } = await admin.put(url).send({ ...legacy, variant: 'mat' }).expect(200);
+  expect(updated).toEqual(expect.objectContaining({ type: legacy.type, variant: 'Mat' }));
+});
+
+test('preserves internal whitespace when storing, renaming and deleting managed options', async () => {
+  const { body: added } = await admin.post(endpoint + '/variants').send({ name: ' Silk  Matte ' }).expect(201);
+  const { id, name } = added.variants.at(-1);
+  expect(name).toBe('Silk  Matte');
+  await admin.post('/api/filaments').send({ variant: 'Silk Matte' }).expect(400);
+  const { body: filament } = await admin.post('/api/filaments').send({ variant: name }).expect(201);
+  expect(filament.variant).toBe(name);
+  const url = `${endpoint}/variants/${id}`;
+  await admin.delete(url).expect(409, { error: '"Silk  Matte" is used by 1 filament.' });
+  await admin.patch(url).send({ name: ' Satin  Matte ' }).expect(200);
+  const { body: rows } = await admin.get('/api/filaments').expect(200);
+  expect(rows).toEqual([expect.objectContaining({ variant: 'Satin  Matte' })]);
+  await admin.delete(url).expect(409, { error: '"Satin  Matte" is used by 1 filament.' });
+});
+
 function uploadZip(zip) {
   return admin.post('/api/import').attach('backup', zip.toBuffer(), 'backup.zip');
 }
 
 test('round-trips both ordered lists and filaments in a ZIP backup', async () => {
   await admin.post(endpoint + '/types').send({ name: 'PC' }).expect(201);
-  const created = await admin.post(endpoint + '/variants').send({ name: 'Silk+' }).expect(201);
+  const created = await admin.post(endpoint + '/variants').send({ name: 'Silk  Matte' }).expect(201);
   const url = endpoint + '/variants/' + created.body.variants.at(-1).id;
   const moved = await admin.patch(url).send({ direction: 'up' }).expect(200);
-  await admin.post('/api/filaments').send({ brand: 'Bambu Lab', type: 'PC', variant: 'Silk+' }).expect(201);
+  await admin.post('/api/filaments').send({ brand: 'Bambu Lab', type: 'PC', variant: 'Silk  Matte' }).expect(201);
   const result = await admin.get('/api/export').buffer(true)
     .parse((res, callback) => {
       const chunks = [];
@@ -159,7 +225,7 @@ test('round-trips both ordered lists and filaments in a ZIP backup', async () =>
   const { body } = await admin.get(endpoint).expect(200);
   expect(names(body)).toEqual(names(moved.body));
   const filaments = await admin.get('/api/filaments').expect(200);
-  expect(filaments.body).toEqual([expect.objectContaining({ brand: 'Bambu Lab', type: 'PC', variant: 'Silk+' })]);
+  expect(filaments.body).toEqual([expect.objectContaining({ brand: 'Bambu Lab', type: 'PC', variant: 'Silk  Matte' })]);
 });
 
 test.each(['ZIP', 'JSON'])('imports legacy %s backups and keeps seeded lists', async format => {
