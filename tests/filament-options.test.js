@@ -229,7 +229,11 @@ test('round-trips both ordered lists and filaments in a ZIP backup', async () =>
 });
 
 test.each(['ZIP', 'JSON'])('imports legacy %s backups and keeps seeded lists', async format => {
-  const data = [{ brand: 'Bambu Lab', type: 'PLA', variant: 'HF' }];
+  const data = [
+    { brand: 'Bambu Lab', type: 'PLA', variant: 'HF' },
+    { brand: 'Bambu Lab', colorName: 'Empty fields', type: '', variant: '' },
+    { brand: 'Bambu Lab', colorName: 'Missing fields' },
+  ];
   if (format === 'ZIP') {
     const zip = new AdmZip();
     zip.addFile('filaments.json', Buffer.from(JSON.stringify(data)));
@@ -240,7 +244,11 @@ test.each(['ZIP', 'JSON'])('imports legacy %s backups and keeps seeded lists', a
   const { body } = await admin.get(endpoint).expect(200);
   expect(names(body)).toEqual(defaults);
   const filaments = await admin.get('/api/filaments').expect(200);
-  expect(filaments.body).toEqual([expect.objectContaining(data[0])]);
+  expect(filaments.body).toEqual([
+    expect.objectContaining(data[0]),
+    expect.objectContaining({ ...data[1], type: 'PLA', variant: 'Basic' }),
+    expect.objectContaining({ ...data[2], type: 'PLA', variant: 'Basic' }),
+  ]);
 });
 
 test('rejects invalid backup lists before replacing existing data', async () => {

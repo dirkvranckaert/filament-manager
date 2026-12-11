@@ -608,7 +608,7 @@ app.post('/api/import', uploadZip.single('backup'), (req, res) => {
       }
     }
     for (const item of data) {
-      const f = fromBody(item);
+      const f = fromBody({ ...item, type: item.type || 'PLA', variant: item.variant || 'Basic' });
       const patternImage = item.patternImage || null;
       db.prepare(
         'INSERT INTO filaments (brand, colorName, type, variant, inStock, colorR, colorG, colorB, colorHex, patternImage) VALUES (?,?,?,?,?,?,?,?,?,?)'
